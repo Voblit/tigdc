@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(dirname "$(readlink -f "$0")")/.."
+gdc="${TIGDC_GDC:-m68k-linux-gnu-gdc-11}"
+die() { echo "tigdc: error: $*" >&2; exit 1; }
+usage="usage: tigdc [-c|-S] [-o out] [-O<n>] [-I dir] [-v] files(.d .c .s .o)"
+
+mode=link out="" opt=-Os verbose=0 inc=() src=()
+while (($#)); do
+    case $1 in
+        -c) mode=obj ;;
+        -S) mode=asm ;;
+        -o) (($# > 1)) || die "-o needs a name"; out=$2; shift ;;
+        -O*) opt=$1 ;;
+        -I) (($# > 1)) || die "-I needs a directory"; inc+=("-I$(realpath "$2")"); shift ;;
+        -I*) inc+=("-I$(realpath "${1#-I}")") ;;
+        -v) verbose=1 ;;
+        --version) echo "tigdc 0.1"; exit 0 ;;
+        -h|--help) echo "$usage"; exit 0 ;;
+        -*) die "unknown option $1" ;;
+        *) [[ -f $1 ]] || die "no such file: $1"
+           [[ $1 == *.[dcso] ]] || die "unsupported file type: $1"
+           src+=("$1") ;;
+    esac
+    shift
+done
+((${#src[@]})) || die "no input files. $usage"
+[[ $mode == link || -z $out || ${#src[@]} == 1 ]] || die "-o with -c or -S takes one input"
+command -v "$gdc" >/dev/null || die "$gdc not found"
+command -v tigcc >/dev/null || die "tigcc (GCC4TI) not found in PATH"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+run() { ((verbose)) && echo "+ $*" >&2; "$@"; }
+
+d_to_s() { # input.d output.s
+    run "$gdc" -S "$opt" -m68000 -nostdinc -I"$root/lib" -I"$(dirname "$1")" ${inc[@]+"${inc[@]}"} \
+        -fno-druntime -fno-moduleinfo -fno-pic -fomit-frame-pointer \
+        -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident \
+        -fcall-used-d2 -fno-merge-constants -fno-tree-loop-distribute-patterns \
+        "$1" -o "$2"
+    sed -i -E '/^\s*\.(type|size|weak)\s/d; /\.note\.GNU-stack/d; /\.cfi_/d
+        s/@TLSLE//g; s/@PLTPC//g
+        s/^\s*\.section\s+\.text.*/\t.text/
+        s/^\s*\.section\s+\.(rodata|data|bss|tdata|tbss).*/\t.data/' "$2"
+}
+
+to_obj() { # input output.o
+    local ext=${1##*.} work
+    work=$(mktemp -d -p "$tmp")
+    case $ext in
+        o) cp "$1" "$2"; return ;;
+        d) d_to_s "$1" "$work/unit.s" ;;
+        s) cp "$1" "$work/unit.s" ;;
+        c) cp "$1" "$work/unit.c"; cp "$(dirname "$1")"/*.h "$work" 2>/dev/null || true ;;
+    esac
+    local f=unit.s; [[ $ext == c ]] && f=unit.c
+    (cd "$work" && run tigcc -c "$opt" "$f")
+    mv "$work/unit.o" "$2"
+}
+
+objs=() n=0
+for f in "${src[@]}"; do
+    base=$(basename "${f%.*}")
+    case $mode in
+        asm) [[ $f == *.d ]] || die "-S takes .d files"; d_to_s "$f" "${out:-$base.s}" ;;
+        obj) to_obj "$f" "${out:-$base.o}" ;;
+        link) n=$((n + 1)); to_obj "$f" "$tmp/${n}_$base.o"; objs+=("$tmp/${n}_$base.o") ;;
+    esac
+done
+[[ $mode == link ]] || exit 0
+
+for f in "$root"/runtime/*.{c,s}; do
+    n=$((n + 1)); to_obj "$f" "$tmp/rt$n.o"; objs+=("$tmp/rt$n.o")
+done
+if [[ -z $out ]]; then out=$(basename "${src[0]%.*}"); fi
+run tigcc "$opt" "${objs[@]}" -o "$out"
