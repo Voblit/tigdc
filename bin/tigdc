@@ -39,7 +39,7 @@ d_to_s() { # input.d output.s
         -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident \
         -fcall-used-d2 -fno-merge-constants -fno-tree-loop-distribute-patterns \
         "$1" -o "$2"
-    sed -i -E '/^\s*\.(type|size|weak)\s/d; /\.note\.GNU-stack/d; /\.cfi_/d
+    sed -i -E '/^\s*\.(type|size)\s/d; /^\s*\.weak\s.*__T/d; s/^\s*\.weak\s/\t.globl /; /\.note\.GNU-stack/d; /\.cfi_/d
         s/@TLSLE//g; s/@PLTPC//g
         s/^\s*\.section\s+\.text.*/\t.text/
         s/^\s*\.section\s+\.(rodata|data|bss|tdata|tbss).*/\t.data/' "$2"
